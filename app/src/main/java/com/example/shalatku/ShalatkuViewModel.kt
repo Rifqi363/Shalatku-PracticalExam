@@ -12,6 +12,7 @@ import com.example.shalatku.data.RoundSizeRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
@@ -51,10 +52,9 @@ class ShalatkuViewModel(
         // _uiState.donePrayers directly, so there is exactly one writer of this field.
         viewModelScope.launch {
             dao.observeByDate(today)
-                // TODO(Exam Task 1): this Flow has no error handling -- a Room read
-                // failure here currently crashes the app. Add a .catch { } operator
-                // (see PrayerLogDao.observeByDates below for the pattern) that updates
-                // _uiState.errorMessage instead of letting the exception propagate.
+                .catch { e ->
+                    _uiState.update { it.copy(errorMessage = e.message ?: "Couldn't read today's log") }
+                }
                 .collect { entries ->
                     val done = entries.filter { it.isDone }.map { it.prayerName }
                     _uiState.update { it.copy(donePrayers = done) }
@@ -65,7 +65,9 @@ class ShalatkuViewModel(
         viewModelScope.launch {
             val dates = last7Days.reversed()
             dao.observeByDates(dates)
-                // TODO(Exam Task 1): same gap as observeByDate above -- add error handling.
+                .catch { e ->
+                    _uiState.update { it.copy(errorMessage = e.message ?: "Couldn't read week log") }
+                }
                 .collect { entries ->
                     val doneSet = entries.filter { it.isDone }.map { it.prayerName to it.date }.toSet()
                     val cells = _uiState.value.prayers.flatMapIndexed { prayerIndex, prayer ->
@@ -143,18 +145,22 @@ class ShalatkuViewModel(
     private fun togglePrayer(name: String) {
         val isCurrentlyDone = _uiState.value.donePrayers.contains(name)
         viewModelScope.launch {
-            // TODO(Exam Task 1): no error handling -- a Room write failure here
-            // currently crashes the app. Wrap this in a try/catch and update
-            // _uiState.errorMessage on failure instead.
-            dao.upsert(PrayerLogEntry(prayerName = name, date = today, isDone = !isCurrentlyDone))
+            try {
+                dao.upsert(PrayerLogEntry(prayerName = name, date = today, isDone = !isCurrentlyDone))
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Couldn't update prayer log") }
+            }
         }
     }
 
     /** Clears every prayer's completed state for today in the DAO. */
     private fun clearPrayers() {
         viewModelScope.launch {
-            // TODO(Exam Task 1): same gap as togglePrayer above -- add error handling.
-            dao.clearDate(today)
+            try {
+                dao.clearDate(today)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Couldn't clear prayer log") }
+            }
         }
     }
 
@@ -240,16 +246,26 @@ class ShalatkuViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val madhab = _uiState.value.madhab
             val method = _uiState.value.calculationMethod
-            val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
-            val locName = locationProvider.getLocationName(location.first, location.second)
-            val prayers = repository.getPrayersFromApi(location.first, location.second, method, madhab)
-            _uiState.update {
-                it.copy(
-                    prayers = prayers,
-                    locationCoords = location,
-                    locationName = locName,
-                    isLoading = false
-                )
+            try {
+                val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
+                val locName = locationProvider.getLocationName(location.first, location.second)
+                val prayers = repository.getPrayersFromApi(location.first, location.second, method, madhab)
+                _uiState.update {
+                    it.copy(
+                        prayers = prayers,
+                        locationCoords = location,
+                        locationName = locName,
+                        isLoading = false
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Couldn't load the schedule",
+                        prayers = repository.getFallbackPrayers()
+                    )
+                }
             }
         }
     }
@@ -258,26 +274,32 @@ class ShalatkuViewModel(
      * Triggered when the user taps the location card on Home: actively refreshes
      * the GPS fix, reverse-geocodes it to a readable name, and reloads prayer times
      * for that location.
-     *
-     * TODO(Exam Task 1 - Error handling): same gap as [loadPrayers] -- no
-     * try/catch, so a failure here crashes the app instead of resetting
-     * isUpdatingLocation and surfacing an error message.
      */
     private fun refreshLocation() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isUpdatingLocation = true) }
-            val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
-            val locName = locationProvider.getLocationName(location.first, location.second)
-            val madhab = _uiState.value.madhab
-            val method = _uiState.value.calculationMethod
-            val prayers = repository.getPrayersFromApi(location.first, location.second, method, madhab)
-            _uiState.update {
-                it.copy(
-                    prayers = prayers,
-                    locationCoords = location,
-                    locationName = locName,
-                    isUpdatingLocation = false
-                )
+            _uiState.update { it.copy(isUpdatingLocation = true, errorMessage = null) }
+            try {
+                val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
+                val locName = locationProvider.getLocationName(location.first, location.second)
+                val madhab = _uiState.value.madhab
+                val method = _uiState.value.calculationMethod
+                val prayers = repository.getPrayersFromApi(location.first, location.second, method, madhab)
+                _uiState.update {
+                    it.copy(
+                        prayers = prayers,
+                        locationCoords = location,
+                        locationName = locName,
+                        isUpdatingLocation = false
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUpdatingLocation = false,
+                        errorMessage = e.message ?: "Couldn't refresh location",
+                        prayers = repository.getFallbackPrayers()
+                    )
+                }
             }
         }
     }
@@ -285,16 +307,20 @@ class ShalatkuViewModel(
     /**
      * Fetches the current Qibla bearing for the device's last known (or fallback)
      * location and stores it in [uiState].
-     *
-     * TODO(Exam Task 1 - Error handling): same gap as [loadPrayers] -- no
-     * try/catch, so a failure here crashes the app instead of surfacing an error
-     * message.
      */
     private fun loadQibla() {
         viewModelScope.launch {
-            val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
-            val direction = repository.getQiblaDirection(location.first, location.second)
-            _uiState.update { it.copy(qiblaDirection = direction) }
+            try {
+                val location = locationProvider.getLastLocation() ?: LocationProvider.FALLBACK_LOCATION
+                val direction = repository.getQiblaDirection(location.first, location.second)
+                _uiState.update { it.copy(qiblaDirection = direction, errorMessage = null) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = e.message ?: "Couldn't load Qibla direction"
+                    )
+                }
+            }
         }
     }
 }

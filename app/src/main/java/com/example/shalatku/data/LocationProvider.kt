@@ -10,7 +10,11 @@ package com.example.shalatku.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Geocoder
 import com.google.android.gms.location.LocationServices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 // Seam for testability: ShalatkuViewModel depends on this interface, not the concrete
@@ -57,33 +61,35 @@ interface LocationSource {
 class LocationProvider(private val context: Context) : LocationSource {
 
     @SuppressLint("MissingPermission")
-    /**
-     * TODO(Exam Task 4): implement a real location fetch.
-     * Currently always returns [FALLBACK_LOCATION] -- the app only ever shows
-     * Yogyakarta's schedule, never the device's actual location.
-     *
-     * @return a (latitude, longitude) pair, or null on failure/no fix.
-     */
-    override suspend fun getLastLocation(): Pair<Double, Double>? {
-        // TODO(Exam Task 4): replace this stub with a real fused-location-provider
-        // fetch (see the class doc comment above for the APIs you'll need).
-        return FALLBACK_LOCATION
-    }
+    override suspend fun getLastLocation(): Pair<Double, Double>? =
+        suspendCancellableCoroutine { cont ->
+            val client = LocationServices.getFusedLocationProviderClient(context)
+            client.lastLocation
+                .addOnSuccessListener { loc ->
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(loc?.let { it.latitude to it.longitude }))
+                    }
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resumeWith(Result.success(null))
+                }
+        }
 
-    /**
-     * TODO(Exam Task 4): implement reverse geocoding.
-     * Currently always returns a formatted lat/lon string instead of a real
-     * place name, no matter what coordinates are passed in.
-     */
-    override suspend fun getLocationName(lat: Double, lon: Double): String {
-        // TODO(Exam Task 4): replace this stub with a real android.location.Geocoder
-        // lookup (see the class doc comment above).
-        return String.format(Locale.US, "%.3f, %.3f", lat, lon)
+    override suspend fun getLocationName(lat: Double, lon: Double): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            @Suppress("DEPRECATION")
+            val addresses = geocoder.getFromLocation(lat, lon, 1)
+            val addr = addresses?.firstOrNull()
+            val city = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
+            listOfNotNull(city, addr?.countryName).joinToString(", ")
+        }.getOrDefault(String.format(Locale.US, "%.3f, %.3f", lat, lon))
     }
 
     companion object {
         // Fallback used when location permission isn't granted or the fetch fails:
-        // Yogyakarta, so the schedule/Qibla features still work out of the box.
-        val FALLBACK_LOCATION = -7.7956 to 110.3695
+        // Ngaglik, Sleman, Yogyakarta, so the schedule/Qibla features still work out of the box.
+        val FALLBACK_LOCATION = -7.7314 to 110.3861
     }
 }
+
